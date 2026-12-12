@@ -465,34 +465,89 @@ public class HiderService extends AccessibilityService
         if (t != null && t.length() > 1) {
             String s = t.toString();
             int i = s.indexOf(':');
-            boolean hit = false;
-            if (i > 0 && i <= 60 && Store.matches(s.substring(0, i), blocked)) {
-                hit = true;
-            } else {
-                String id = shortId(n);
-                if (id != null && id.contains("from") && Store.matches(s.replace(":", ""), blocked)) {
-                    // Remitente en su propia vista: se tapa la línea entera de la vista previa.
-                    AccessibilityNodeInfo p = n.getParent();
-                    Rect nb = new Rect(), pb = new Rect();
-                    n.getBoundsInScreen(nb);
-                    if (p != null) {
-                        p.getBoundsInScreen(pb);
-                        if (pb.height() < nb.height() * 2.5f) {
-                            out.add(new OverlayView.Box(pb, OverlayView.PREVIEW));
-                            return;
-                        }
-                    }
-                    hit = true;
-                }
-            }
+            boolean hit = (i > 0 && i <= 60 && Store.matches(s.substring(0, i), blocked))
+                    || Store.matches(s.replace(":", ""), blocked) && isSenderView(n);
             if (hit) {
-                Rect r = new Rect();
-                n.getBoundsInScreen(r);
+                Rect r = previewLine(n);
                 if (!r.isEmpty()) out.add(new OverlayView.Box(r, OverlayView.PREVIEW));
                 return;
             }
         }
         for (int i = 0; i < n.getChildCount(); i++) scanPreviews(n.getChild(i), out, depth + 1);
+    }
+
+    /** El nombre suelto solo cuenta si está en la línea de la vista previa, no como título del chat. */
+    private static boolean isSenderView(AccessibilityNodeInfo n) {
+        String id = shortId(n);
+        if (id != null && (id.contains("from") || id.contains("sender") || id.contains("author"))) return true;
+        if (id != null && (id.contains("contact_name") || id.contains("conversations_row_contact"))) return false;
+        // Sin id claro: el título del chat va arriba; si tiene texto encima en la misma fila, es la vista previa.
+        AccessibilityNodeInfo p = n.getParent();
+        if (p == null) return false;
+        Rect nb = new Rect();
+        n.getBoundsInScreen(nb);
+        AccessibilityNodeInfo gp = p.getParent();
+        AccessibilityNodeInfo box = gp != null ? gp : p;
+        return hasTextAbove(box, nb, 0);
+    }
+
+    private static boolean hasTextAbove(AccessibilityNodeInfo n, Rect ref, int depth) {
+        if (n == null || depth > 6) return false;
+        CharSequence t = n.getText();
+        if (t != null && t.length() > 0) {
+            Rect b = new Rect();
+            n.getBoundsInScreen(b);
+            if (b.bottom <= ref.top + 2 && b.bottom > ref.top - ref.height() * 3) return true;
+        }
+        for (int i = 0; i < n.getChildCount(); i++) if (hasTextAbove(n.getChild(i), ref, depth + 1)) return true;
+        return false;
+    }
+
+    /**
+     * Toda la línea de la vista previa: el remitente y el texto del mensaje, que WhatsApp pone
+     * en vistas separadas. Se deja fuera el contador de no leídos y los iconos de la derecha.
+     */
+    private Rect previewLine(AccessibilityNodeInfo sender) {
+        Rect line = new Rect();
+        sender.getBoundsInScreen(line);
+        if (line.isEmpty()) return line;
+        int top = line.top, bottom = line.bottom;
+        int split = Math.round(getResources().getDisplayMetrics().widthPixels * 0.60f);
+
+        // Contenedor de la fila del chat: sube hasta 3 niveles.
+        AccessibilityNodeInfo row = sender;
+        for (int i = 0; i < 3; i++) {
+            AccessibilityNodeInfo p = row.getParent();
+            if (p == null) break;
+            row = p;
+        }
+        int[] limit = {Integer.MAX_VALUE};
+        unionSameLine(row, line, top, bottom, split, limit, 0);
+        if (limit[0] != Integer.MAX_VALUE) line.right = Math.max(line.left, Math.min(line.right, limit[0]));
+        return line;
+    }
+
+    /**
+     * Une todo lo que está en la misma línea y empieza en la parte izquierda (remitente + texto).
+     * Lo que empieza a la derecha del todo (contador, silenciado, fijado) marca dónde parar.
+     */
+    private static void unionSameLine(AccessibilityNodeInfo n, Rect line, int top, int bottom, int split,
+                                      int[] limit, int depth) {
+        if (n == null || depth > 8) return;
+        boolean hasText = n.getText() != null && n.getText().length() > 0;
+        if (n.getChildCount() == 0 || hasText) {
+            Rect b = new Rect();
+            n.getBoundsInScreen(b);
+            int cy = b.centerY();
+            if (!b.isEmpty() && cy >= top && cy <= bottom && b.height() < (bottom - top) * 2.5f) {
+                if (b.left >= split) {
+                    if (b.left - 4 < limit[0]) limit[0] = b.left - 4;
+                } else if (b.left >= line.left - 4) {
+                    line.union(b);
+                }
+            }
+        }
+        for (int i = 0; i < n.getChildCount(); i++) unionSameLine(n.getChild(i), line, top, bottom, split, limit, depth + 1);
     }
 
     private void remember(CharSequence name) {
