@@ -20,6 +20,7 @@ final class Store {
     static final String K_QUOTES = "ocultar_citas";
     static final String K_PREVIEWS = "ocultar_vistas_previas";
     static final String K_LABEL = "mostrar_etiqueta";
+    static final String K_AI = "tapar_meta_ai";
     static final String K_REPOST_ALL = "reemitir_todo";
     static final String K_DIAG = "diagnostico";
 
@@ -46,6 +47,7 @@ final class Store {
             case K_QUOTES:
             case K_PREVIEWS:
             case K_LABEL:
+            case K_AI:
                 return true;
             default:
                 return false;

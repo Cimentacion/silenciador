@@ -46,7 +46,13 @@ public class HiderService extends AccessibilityService
     private long lastDump;
 
     private List<String> blocked = new ArrayList<>();
-    private boolean enabled, hideDoubt, hideQuotes, hidePreviews, diag;
+    private boolean enabled, hideDoubt, hideQuotes, hidePreviews, hideAi, diag;
+
+    /** Botones flotantes de Meta AI / Muse: descripción o id que los delata. */
+    private static final java.util.regex.Pattern AI_BTN = java.util.regex.Pattern.compile(
+            "meta[ _]?ai|metaai|bonsai|\\bmuse\\b");
+    /** Ventanitas táctiles que tapan esos botones y se tragan los toques. */
+    private final List<BlockerView> blockers = new ArrayList<>();
 
     /** Mensaje (texto+hora) -> estado ya averiguado. */
     private final LinkedHashMap<String, Integer> cache = new LinkedHashMap<String, Integer>(256, 0.75f, true) {
@@ -63,6 +69,7 @@ public class HiderService extends AccessibilityService
             doScan();
         } catch (Throwable t) {
             if (overlay != null) overlay.clear();
+            setBlockers(Collections.emptyList());
         }
     };
 
@@ -98,6 +105,7 @@ public class HiderService extends AccessibilityService
     public void onDestroy() {
         Store.prefs(this).unregisterOnSharedPreferenceChangeListener(this);
         h.removeCallbacks(scan);
+        setBlockers(Collections.emptyList());
         try {
             if (overlay != null) wm.removeView(overlay);
         } catch (Exception ignored) {
@@ -120,6 +128,7 @@ public class HiderService extends AccessibilityService
         hideDoubt = Store.flag(this, Store.K_DOUBT);
         hideQuotes = Store.flag(this, Store.K_QUOTES);
         hidePreviews = Store.flag(this, Store.K_PREVIEWS);
+        hideAi = Store.flag(this, Store.K_AI);
         diag = Store.flag(this, Store.K_DIAG);
         if (overlay != null) overlay.setOptions(diag, Store.flag(this, Store.K_LABEL));
     }
@@ -163,18 +172,21 @@ public class HiderService extends AccessibilityService
 
     private void doScan() {
         if (overlay == null) return;
-        if (!enabled || (blocked.isEmpty() && !diag)) {
+        if (!enabled || (blocked.isEmpty() && !diag && !hideAi)) {
             overlay.clear();
+            setBlockers(Collections.emptyList());
             return;
         }
         List<AccessibilityNodeInfo> roots = waRoots();
         if (roots.isEmpty()) {
             overlay.clear();
+            setBlockers(Collections.emptyList());
             return;
         }
 
         int screenW = getResources().getDisplayMetrics().widthPixels;
         List<OverlayView.Box> boxes = new ArrayList<>();
+        List<Rect> aiButtons = new ArrayList<>();
 
         for (AccessibilityNodeInfo root : roots) {
             String pkg = String.valueOf(root.getPackageName());
@@ -195,6 +207,10 @@ public class HiderService extends AccessibilityService
                 List<AccessibilityNodeInfo> entry = root.findAccessibilityNodeInfosByViewId(pkg + ":id/entry");
                 inChat = entry != null && !entry.isEmpty();
             }
+
+            if (hideAi) scanAiButtons(root, aiButtons, screenW, 0);
+
+            if (blocked.isEmpty()) continue;
 
             if (inChat) {
                 // La lista de mensajes es la lista más grande de la pantalla del chat.
@@ -218,6 +234,7 @@ public class HiderService extends AccessibilityService
         }
 
         overlay.setBoxes(boxes);
+        setBlockers(aiButtons);
 
         if (diag && SystemClock.uptimeMillis() - lastDump > 2500) {
             lastDump = SystemClock.uptimeMillis();
@@ -548,6 +565,96 @@ public class HiderService extends AccessibilityService
             }
         }
         for (int i = 0; i < n.getChildCount(); i++) unionSameLine(n.getChild(i), line, top, bottom, split, limit, depth + 1);
+    }
+
+    // ---------------------------------------------------------------- Meta AI / Muse
+
+    /** Busca los botones redondos de Meta AI y Muse (iconos sin texto, pequeños). */
+    private static void scanAiButtons(AccessibilityNodeInfo n, List<Rect> out, int screenW, int depth) {
+        if (n == null || depth > 40) return;
+        CharSequence t = n.getText();
+        CharSequence d = n.getContentDescription();
+        String id = shortId(n);
+        if ((t == null || t.length() == 0) && (d != null || id != null)) {
+            String s = Store.norm((d != null ? d : "") + " " + (id != null ? id : ""));
+            if (AI_BTN.matcher(s).find()) {
+                Rect b = new Rect();
+                n.getBoundsInScreen(b);
+                if (!b.isEmpty() && b.width() < screenW * 0.35f && b.height() < screenW * 0.35f) {
+                    int pad = Math.max(4, b.width() / 12);   // también la sombra del botón
+                    b.inset(-pad, -pad);
+                    out.add(b);
+                    return;
+                }
+            }
+        }
+        for (int i = 0; i < n.getChildCount(); i++) scanAiButtons(n.getChild(i), out, screenW, depth + 1);
+    }
+
+    /** Tapón redondo que además se traga los toques, para que el botón no se pueda pulsar. */
+    private static final class BlockerView extends android.view.View {
+        private final android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+
+        BlockerView(android.content.Context c) {
+            super(c);
+        }
+
+        @Override
+        protected void onDraw(android.graphics.Canvas c) {
+            int m = getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+            boolean dark = m == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+            p.setColor(dark ? android.graphics.Color.rgb(11, 20, 26) : android.graphics.Color.WHITE);
+            c.drawOval(0, 0, getWidth(), getHeight(), p);
+        }
+
+        @Override
+        @SuppressWarnings("ClickableViewAccessibility")
+        public boolean onTouchEvent(android.view.MotionEvent e) {
+            return true;
+        }
+    }
+
+    private void setBlockers(List<Rect> rects) {
+        if (wm == null) return;
+        int[] loc = new int[2];
+        if (overlay != null) overlay.getLocationOnScreen(loc);
+        while (blockers.size() > rects.size()) {
+            BlockerView v = blockers.remove(blockers.size() - 1);
+            try {
+                wm.removeView(v);
+            } catch (Exception ignored) {
+            }
+        }
+        for (int i = 0; i < rects.size(); i++) {
+            Rect r = rects.get(i);
+            WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                    r.width(), r.height(),
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    PixelFormat.TRANSLUCENT);
+            lp.gravity = android.view.Gravity.TOP | android.view.Gravity.LEFT;
+            lp.x = r.left - loc[0];
+            lp.y = r.top - loc[1];
+            if (Build.VERSION.SDK_INT >= 28) {
+                lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            }
+            try {
+                if (i < blockers.size()) {
+                    BlockerView v = blockers.get(i);
+                    WindowManager.LayoutParams old = (WindowManager.LayoutParams) v.getLayoutParams();
+                    if (old == null || old.x != lp.x || old.y != lp.y || old.width != lp.width || old.height != lp.height) {
+                        wm.updateViewLayout(v, lp);
+                    }
+                } else {
+                    BlockerView v = new BlockerView(this);
+                    wm.addView(v, lp);
+                    blockers.add(v);
+                }
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     private void remember(CharSequence name) {

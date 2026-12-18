@@ -307,6 +307,9 @@ public class MainActivity extends Activity {
         check(c, "Tapar su vista previa en la lista de chats",
                 "La línea «Nombre: mensaje» debajo del nombre del grupo.", Store.K_PREVIEWS);
         check(c, "Mostrar «· oculto ·» en los huecos", null, Store.K_LABEL);
+        check(c, "Tapar y bloquear los botones de Meta AI y Muse",
+                "Los botones redondos flotantes de WhatsApp. Se tapan y no responden aunque los toques.",
+                Store.K_AI);
         check(c, "Reemitir todos los grupos",
                 "Para que un bloqueado no te haga sonar el móvil NUNCA: activa esto y pon en silencio las notificaciones "
                         + "de grupos de WhatsApp. El aviso con sonido lo dará esta app, solo para los demás.",
